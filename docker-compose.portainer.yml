@@ -1,0 +1,32 @@
+# Development deployment. Host files must be copied separately; never commit secrets.
+services:
+  trustservice:
+    image: ghcr.io/yndinga/trustservice:${TRUST_IMAGE_TAG:-latest}
+    container_name: trustservice
+    ports:
+      - "5080:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    volumes:
+      - type: bind
+        source: ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/trustservice-development.json
+        target: /app/appsettings.Local.json
+        read_only: true
+      - type: bind
+        source: ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/jwt-private.pem
+        target: /run/trust/jwt-private.pem
+        read_only: true
+      - type: bind
+        source: ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/development-ca.cer
+        target: /run/trust/development-ca.cer
+        read_only: true
+    networks:
+      - microservices-network
+    restart: unless-stopped
+
+networks:
+  microservices-network:
+    external: true
+    name: microservices-network

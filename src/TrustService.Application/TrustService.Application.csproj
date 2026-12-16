@@ -1,0 +1,1 @@
+<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../TrustService.Domain/TrustService.Domain.csproj"/></ItemGroup></Project>

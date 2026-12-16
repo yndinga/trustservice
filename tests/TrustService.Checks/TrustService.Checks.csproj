@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/TrustService.Application/TrustService.Application.csproj" />
+    <Compile Include="../../src/TrustService.Infrastructure/PKBox/*.cs" Link="PKBox/%(Filename)%(Extension)" />
+    <Compile Include="../../src/TrustService.Infrastructure/Actors/UsersGatewayClient.cs" Link="Actors/UsersGatewayClient.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App"/><PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.10"/><PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16"/><ProjectReference Include="../TrustService.Application/TrustService.Application.csproj"/>
+</ItemGroup></Project>

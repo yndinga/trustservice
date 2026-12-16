@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/TrustService.Infrastructure/TrustService.Infrastructure.csproj" />
+    <Compile Include="../../integration/gateway/GatewayJwtAuthentication.cs" Link="Gateway/GatewayJwtAuthentication.cs" />
+    <Compile Include="../../integration/gateway/TrustDirectoryProxyMiddleware.cs" Link="Gateway/TrustDirectoryProxyMiddleware.cs" />
+    <Compile Include="../../integration/gateway/AuthenticatedUserHeadersMiddleware.cs" Link="Gateway/AuthenticatedUserHeadersMiddleware.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,12 @@
+# Merge these settings into the existing Gateway stack; do not create a duplicate apigateway.
+services:
+  apigateway:
+    volumes:
+      - type: bind
+        source: ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/gateway-development.json
+        target: /app/appsettings.TrustService.Local.json
+        read_only: true
+      - type: bind
+        source: ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/jwt-public.pem
+        target: /run/trust/jwt-public.pem
+        read_only: true

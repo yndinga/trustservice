@@ -1,0 +1,13 @@
+**/bin
+**/obj
+.git
+**/*.pem
+**/*.pfx
+**/*.p12
+.env
+.local
+**/appsettings.Local.json
+artifacts
+docs
+legacy-bridge
+.github

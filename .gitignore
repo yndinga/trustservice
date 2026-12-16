@@ -1,0 +1,19 @@
+**/bin/
+**/obj/
+.vs/
+*.pem
+*.pfx
+*.p12
+.env
+.local/
+src/TrustService.API/appsettings.Local.json
+artifacts/
+docs/GSMS/
+docs/PORT-IMEX/
+docs/DOC PKBOX/
+docs/pknet2-pack_208141/
+*.key
+*.snk
+*.dll
+*.log
+*.nupkg

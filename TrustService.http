@@ -1,0 +1,10 @@
+@host = http://localhost:5080
+GET {{host}}/health/live
+###
+GET {{host}}/.well-known/jwks.json
+###
+GET {{host}}/openapi/v1.json
+### Attendu 503 tant que le connecteur PKBox n'est pas installé
+POST {{host}}/api/auth/challenge
+### Attendu 401 sans JWT
+GET {{host}}/api/auth/me
