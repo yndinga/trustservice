@@ -16,6 +16,7 @@ public sealed class ActorsDirectory(UsersGatewayClient users, ActorStatusGateway
         if (user is null || !user.Active || user.OrganisationId != binding.OrganisationId) return null;
         // The live contract does not equate organisationId with acteur.id. Use an explicit enrollment binding.
         if (!await actors.IsActiveAsync(binding.ActorId, ct)) return null;
-        return new(user.Id.ToString(), binding.ActorId.ToString(), true, true, user.EnabledPermissions);
+        return new(user.Id.ToString(), binding.ActorId.ToString(), true, true, user.EnabledPermissions,
+            user.Code, (user.Prenom + " " + user.Nom).Trim(), user.RoleCode, user.OrganisationId.ToString(), user.RaisonSociale);
     }
 }

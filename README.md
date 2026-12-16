@@ -10,6 +10,16 @@ Ce résultat ne constitue pas une recette PKBox/Pknet2. La création de signatur
 
 ## Démarrage
 
+### Connexion navigateur en HTTPS (développement)
+
+Le parcours HTTPS du portail utilise le certificat client de la connexion TLS. La Gateway transmet à TrustService une preuve HMAC horodatée et à usage unique ; elle ne lit jamais un certificat fourni dans le corps ou un en-tête navigateur. TrustService vérifie à nouveau la CA de test et le rattachement utilisateur/acteur avant d'émettre le JWT. Cette délégation est activable uniquement en Development.
+
+Après génération des certificats utilisateur, scripts/New-DevelopmentHttps.ps1 prépare le certificat serveur (SAN localhost, loopback et nom DNS choisi), la Gateway HTTPS sur 5001 et les origines CORS explicites. scripts/Export-PortainerDevelopmentBundle.ps1 -Update rafraîchit le bundle privé à transférer sur le serveur. Le portail écoute en HTTPS sur 8443. Les clés privées et mots de passe restent exclus de Git et des images.
+
+Sur le poste de test, exécuter explicitement scripts/Install-DevelopmentBrowserCertificates.ps1, puis relancer Chrome ou Edge et ouvrir https://srv-guot-cont.gumar.local:8443. Le bouton Connexion par certificat utilise le certificat « TrustService Development User ». Le script installe les autorités de test pour CurrentUser et le certificat utilisateur dans CurrentUser/My ; ne pas l'exécuter sur des postes de production. Retirer ces éléments après les essais. Le mot de passe PFX est lu localement sans affichage.
+
+Mettre à jour les trois services et les montages Portainer avant utilisation. Les tests vérifient une vraie connexion TLS avec et sans certificat, le contrat Angular, les origines CORS et le refus des preuves de délégation falsifiées ou rejouées. Ils ne remplacent pas la sélection manuelle du certificat dans le navigateur ni la recette PKBox/Pknet2.
+
 SDK .NET 10 et Node.js pour les tests JavaScript. Depuis ce dépôt :
 
     dotnet restore TrustService.slnx

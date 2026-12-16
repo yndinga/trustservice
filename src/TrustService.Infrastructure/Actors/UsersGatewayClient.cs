@@ -19,7 +19,7 @@ public sealed class ActorsGatewayOptions
 
 public sealed record GatewayUser(Guid Id, Guid OrganisationId, string Code, Guid? RoleId,
     string? RoleCode, string? RoleLibelle, Dictionary<string, string> Permissions,
-    string? Nom, string? Prenom, string? Actif)
+    string? Nom, string? Prenom, string? Actif, string? RaisonSociale = null)
 {
     public bool Active => string.Equals(Actif, "Oui", StringComparison.OrdinalIgnoreCase);
     // Preserve the business vocabulary. No implicit SIGNATURE.CREATE / VERIFY grant.

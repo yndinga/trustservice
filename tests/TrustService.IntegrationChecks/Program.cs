@@ -34,12 +34,19 @@ gatewayBuilder.Configuration["Jwt:SigningKey"] = legacyKey;
 gatewayBuilder.Services.AddGatewayJwtAuthentication(gatewayBuilder.Configuration);
 gatewayBuilder.Services.AddAuthorization();
 gatewayBuilder.Services.AddHttpClient("TrustDirectory").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+gatewayBuilder.Services.AddHttpClient<GatewayCertificateLogin>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+gatewayBuilder.Services.AddCors(options => options.AddPolicy("Browser", policy => policy.WithOrigins("https://localhost:8443").AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
 
 if (args.Contains("--serve-live")) {
+    gatewayBuilder.Configuration["Kestrel:Endpoints:Http:Url"] = "http://127.0.0.1:5081";
+    gatewayBuilder.Configuration["Kestrel:Endpoints:Https:Url"] = "https://127.0.0.1:5001";
+    GatewayHttpsConfiguration.Configure(gatewayBuilder);
     gatewayBuilder.WebHost.UseUrls("http://localhost:5081");
     var live = gatewayBuilder.Build();
     live.UseMiddleware<TrustDirectoryProxyMiddleware>();
     live.UseAuthentication(); live.UseAuthorization();
+    live.UseCors("Browser");
+    live.MapPost("/bff/auth/certificate-login", (HttpContext c, GatewayCertificateLogin login) => login.LoginAsync(c));
     live.MapGet("/health", () => Results.Ok());
     Console.WriteLine("Development-only service relay: http://localhost:5081");
     await live.RunAsync(); return;
@@ -64,15 +71,20 @@ fixture.MapGet("/api/v1/acteurs/{id:guid}", (Guid id) => omitActorStatus
     ? Results.Json(new { succeeded = true, data = new { acteur = new { id } } })
     : Results.Json(new { succeeded = true, data = new { acteur = new { id, actif = actorActive ? "Oui" : "Non" } } }));
 await fixture.StartAsync();
-string Address(WebApplication app) => app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+string Address(WebApplication app) => app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First(a => a.StartsWith("http://"));
 gatewayBuilder.Configuration["TrustDirectory:ActorsBaseUrl"] = Address(fixture);
 gatewayBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+gatewayBuilder.Configuration["Kestrel:Endpoints:Http:Url"] = "http://127.0.0.1:0";
+gatewayBuilder.Configuration["Kestrel:Endpoints:Https:Url"] = "https://127.0.0.1:0";
+GatewayHttpsConfiguration.Configure(gatewayBuilder);
 await using var gateway = gatewayBuilder.Build();
 gateway.UseMiddleware<TrustDirectoryProxyMiddleware>();
 gateway.UseAuthentication(); gateway.UseAuthorization();
+gateway.UseCors("Browser");
 gateway.UseMiddleware<AuthenticatedUserHeadersMiddleware>();
 gateway.MapGet("/protected", (HttpContext c) => Results.Json(new { userId = c.Request.Headers["X-User-Code"].ToString(),
     permissions = c.Request.Headers["X-User-Permissions"].ToString() })).RequireAuthorization();
+gateway.MapPost("/bff/auth/certificate-login", (HttpContext c, GatewayCertificateLogin login) => login.LoginAsync(c));
 await gateway.StartAsync();
 await CertificateChecks.Run(trustRoot, gateway.Environment);
 using var http = new HttpClient();
@@ -94,7 +106,7 @@ Check(!receivedSecret, "Service secret not forwarded downstream");
 
 using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(trustRoot, ".local", "test-client.json")));
 using var cert = X509CertificateLoader.LoadPkcs12FromFile(manifest.RootElement.GetProperty("PfxPath").GetString()!,
-    manifest.RootElement.GetProperty("PfxPassword").GetString(), X509KeyStorageFlags.EphemeralKeySet);
+    manifest.RootElement.GetProperty("PfxPassword").GetString(), X509KeyStorageFlags.DefaultKeySet);
 using var userKey = cert.GetRSAPrivateKey()!;
 // Start the actual TrustService API; no mocked authentication/JWT endpoints.
 var portProbe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); portProbe.Start();
@@ -117,6 +129,7 @@ try {
         await Task.Delay(200);
     }
     Check(ready, "Actual TrustService API started");
+    gatewayBuilder.Configuration["GatewayCertificateLogin:TrustServiceUrl"] = apiUrl;
     using var openapi = await http.GetAsync(apiUrl + "/openapi/v1.json");
     Check(openapi.StatusCode == HttpStatusCode.OK, "OpenAPI generation with patched dependency");
     async Task<(HttpResponseMessage Response, string Proof)> Login() {
@@ -140,10 +153,54 @@ try {
     request.Headers.Authorization = new("Bearer", token);
     using var accepted = await http.SendAsync(request);
     using var acceptedJson = JsonDocument.Parse(await accepted.Content.ReadAsStringAsync());
-    Check(accepted.StatusCode == HttpStatusCode.OK && acceptedJson.RootElement.GetProperty("userId").GetString() == userId.ToString() &&
+    Check(accepted.StatusCode == HttpStatusCode.OK && acceptedJson.RootElement.GetProperty("userId").GetString() == "TEST-001" &&
         acceptedJson.RootElement.GetProperty("permissions").GetString()!.Contains("consulter"), "Gateway accepts real RS256 JWT and forwards claims");
     using var replay = await http.PostAsync(apiUrl + "/api/auth/login", new StringContent(first.Proof, Encoding.UTF8, "application/json"));
     Check(replay.StatusCode == HttpStatusCode.Unauthorized, "Actual API rejects replay");
+    var httpsUrl = gateway.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First(a => a.StartsWith("https://"));
+    using var httpsRoot = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(trustRoot, ".local", "https", "https-ca.cer"));
+    HttpClientHandler TlsHandler(bool withCertificate) {
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        if (withCertificate) handler.ClientCertificates.Add(cert);
+        handler.ServerCertificateCustomValidationCallback = (_, serverCertificate, _, errors) => {
+            if (serverCertificate is null || (errors & (System.Net.Security.SslPolicyErrors.RemoteCertificateNameMismatch | System.Net.Security.SslPolicyErrors.RemoteCertificateNotAvailable)) != 0) return false;
+            using var chain = new X509Chain();
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.CustomTrustStore.Add(httpsRoot);
+            chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.1"));
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+            return chain.Build(serverCertificate);
+        };
+        return handler;
+    }
+    using var tlsNoCertificate = new HttpClient(TlsHandler(false));
+    using var noCertificate = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/certificate-login", new { });
+    Check(noCertificate.StatusCode == HttpStatusCode.BadRequest, "HTTPS login refuses missing browser certificate");
+    using var tls = new HttpClient(TlsHandler(true));
+    using var browserLoginRequest = new HttpRequestMessage(HttpMethod.Post, httpsUrl + "/bff/auth/certificate-login") { Content = JsonContent.Create(new { }) };
+    browserLoginRequest.Headers.Add("Origin", "https://localhost:8443");
+    using var browserLogin = await tls.SendAsync(browserLoginRequest);
+    Check(browserLogin.StatusCode == HttpStatusCode.OK, "Real TLS client certificate -> signed Gateway proof -> TrustService JWT");
+    using var browserResult = JsonDocument.Parse(await browserLogin.Content.ReadAsStringAsync());
+    Check(browserResult.RootElement.GetProperty("tokenType").GetString() == "Bearer" && browserResult.RootElement.GetProperty("expiresInSeconds").GetInt32() > 0,
+        "Certificate login response matches Angular contract");
+    Check(browserLogin.Headers.GetValues("Access-Control-Allow-Credentials").Single() == "true", "Explicit credentialed CORS origin");
+    using var forgedGatewayProof = await http.PostAsJsonAsync(apiUrl + "/internal/auth/gateway-mtls", new {
+        certificateBase64 = Convert.ToBase64String(cert.RawData), timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+        nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), mac = Convert.ToBase64String(new byte[32]) });
+    Check(forgedGatewayProof.StatusCode == HttpStatusCode.Unauthorized, "Public certificate without signed Gateway proof rejected");
+    var gatewayTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var gatewayNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var gatewayCert = Convert.ToBase64String(cert.RawData);
+    var gatewayMessage = "TrustService.Mtls.v1\n" + gatewayTimestamp + "\n" + gatewayNonce + "\n" + gatewayCert;
+    var gatewayMacSecret = identityConfig.RootElement.GetProperty("GatewayMtls").GetProperty("ServiceSecret").GetString()!;
+    var signedProof = new { certificateBase64 = gatewayCert, timestamp = gatewayTimestamp, nonce = gatewayNonce,
+        mac = Convert.ToBase64String(HMACSHA256.HashData(Encoding.UTF8.GetBytes(gatewayMacSecret), Encoding.UTF8.GetBytes(gatewayMessage))) };
+    using var signedGatewayProof = await http.PostAsJsonAsync(apiUrl + "/internal/auth/gateway-mtls", signedProof);
+    using var repeatedGatewayProof = await http.PostAsJsonAsync(apiUrl + "/internal/auth/gateway-mtls", signedProof);
+    Check(signedGatewayProof.StatusCode == HttpStatusCode.OK && repeatedGatewayProof.StatusCode == HttpStatusCode.Unauthorized,
+        "Signed mTLS delegation proof is single-use");
     userActive = false; var inactiveUser = await Login(); using (inactiveUser.Response) Check(inactiveUser.Response.StatusCode == HttpStatusCode.Unauthorized, "Inactive user cannot get JWT");
     userActive = true; actorActive = false; var inactiveActor = await Login(); using (inactiveActor.Response) Check(inactiveActor.Response.StatusCode == HttpStatusCode.Unauthorized, "Inactive actor cannot get JWT");
     actorActive = true; omitActorStatus = true; var missingStatus = await Login(); using (missingStatus.Response) Check(missingStatus.Response.StatusCode == HttpStatusCode.ServiceUnavailable, "Missing actor status fails closed");
@@ -157,4 +214,4 @@ try {
 } finally { if (!api.HasExited) api.Kill(entireProcessTree: true); await api.WaitForExitAsync(); }
 await gateway.StopAsync(); await fixture.StopAsync();
 static void Check(bool success, string description) { if (!success) throw new Exception(description); Console.WriteLine("PASS " + description); }
-} catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message); Environment.ExitCode = 1; }
+} catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message + " " + ex.InnerException?.Message + " " + ex.InnerException?.InnerException?.Message); Environment.ExitCode = 1; }

@@ -5,5 +5,7 @@
     <Compile Include="../../integration/gateway/GatewayJwtAuthentication.cs" Link="Gateway/GatewayJwtAuthentication.cs" />
     <Compile Include="../../integration/gateway/TrustDirectoryProxyMiddleware.cs" Link="Gateway/TrustDirectoryProxyMiddleware.cs" />
     <Compile Include="../../integration/gateway/AuthenticatedUserHeadersMiddleware.cs" Link="Gateway/AuthenticatedUserHeadersMiddleware.cs" />
+    <Compile Include="../../integration/gateway/GatewayHttpsConfiguration.cs" Link="Gateway/GatewayHttpsConfiguration.cs" />
+    <Compile Include="../../integration/gateway/GatewayCertificateLogin.cs" Link="Gateway/GatewayCertificateLogin.cs" />
   </ItemGroup>
 </Project>

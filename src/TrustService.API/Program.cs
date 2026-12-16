@@ -45,6 +45,7 @@ builder.Services.AddHttpClient<UsersGatewayClient>()
 builder.Services.AddHttpClient<ActorStatusGatewayClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<AuthenticationService>();
+builder.Services.AddSingleton<GatewayMtlsReplayCache>();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o => {
     o.MapInboundClaims = false;
     o.TokenValidationParameters = new() { ValidateIssuer = true, ValidIssuer = issuer, ValidateAudience = true, ValidAudience = audience, ValidateLifetime = true, RequireExpirationTime = true, RequireSignedTokens = true, ValidateIssuerSigningKey = true, IssuerSigningKey = key, ValidAlgorithms = [SecurityAlgorithms.RsaSha256], ClockSkew = TimeSpan.FromSeconds(30) };
@@ -66,4 +67,5 @@ if (app.Environment.IsDevelopment()) app.MapOpenApi();
 app.MapHealthChecks("/health/live").AllowAnonymous();
 app.MapGet("/.well-known/jwks.json", () => jwt.Jwks()).AllowAnonymous();
 app.MapAuthenticationEndpoints(); app.MapSignatureEndpoints();
+app.MapGatewayMtls();
 app.Run();

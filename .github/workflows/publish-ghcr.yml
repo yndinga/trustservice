@@ -34,7 +34,10 @@ jobs:
           -OrganisationId 33333333-3333-4333-8333-333333333333
           -ActorsBaseUrl http://127.0.0.1:1
       - name: Integration checks
-        run: dotnet run --project tests/TrustService.IntegrationChecks
+        shell: pwsh
+        run: |
+          ./scripts/New-DevelopmentHttps.ps1
+          dotnet run --project tests/TrustService.IntegrationChecks
 
   publish:
     needs: checks

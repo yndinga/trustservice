@@ -11,6 +11,9 @@ public sealed class JwtIssuer(RsaSecurityKey key, string issuer, string audience
         var expires = now.AddMinutes(5);
         var claims = new List<Claim> { new("sub", user.UserId), new("acteur_id", user.ActorId), new("jti", Guid.NewGuid().ToString()), new("auth_method", authMethod), new("iat", now.ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64) };
         claims.AddRange(user.Permissions.Select(p => new Claim("permissions", p)));
+        foreach (var item in new[] { ("userCode", user.UserCode), ("displayName", user.DisplayName),
+            ("role", user.RoleCode), ("organisationId", user.OrganisationId), ("organisationName", user.OrganisationName) })
+            if (!string.IsNullOrWhiteSpace(item.Item2)) claims.Add(new Claim(item.Item1, item.Item2));
         var jwt = new JwtSecurityToken(issuer, audience, claims, now.UtcDateTime, expires.UtcDateTime, new SigningCredentials(key, SecurityAlgorithms.RsaSha256));
         return new(new JwtSecurityTokenHandler().WriteToken(jwt), expires);
     }
