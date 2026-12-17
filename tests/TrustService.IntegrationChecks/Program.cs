@@ -35,6 +35,7 @@ gatewayBuilder.Services.AddGatewayJwtAuthentication(gatewayBuilder.Configuration
 gatewayBuilder.Services.AddAuthorization();
 gatewayBuilder.Services.AddHttpClient("TrustDirectory").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 gatewayBuilder.Services.AddHttpClient<GatewayCertificateLogin>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+gatewayBuilder.Services.AddHttpClient<GatewayFileCertificateLogin>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 gatewayBuilder.Services.AddCors(options => options.AddPolicy("Browser", policy => policy.WithOrigins("https://localhost:8443").AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
 
 if (args.Contains("--serve-live")) {
@@ -85,6 +86,7 @@ gateway.UseMiddleware<AuthenticatedUserHeadersMiddleware>();
 gateway.MapGet("/protected", (HttpContext c) => Results.Json(new { userId = c.Request.Headers["X-User-Code"].ToString(),
     permissions = c.Request.Headers["X-User-Permissions"].ToString() })).RequireAuthorization();
 gateway.MapPost("/bff/auth/certificate-login", (HttpContext c, GatewayCertificateLogin login) => login.LoginAsync(c));
+gateway.MapFileCertificateLogin();
 await gateway.StartAsync();
 await CertificateChecks.Run(trustRoot, gateway.Environment);
 using var http = new HttpClient();
@@ -177,6 +179,50 @@ try {
     using var tlsNoCertificate = new HttpClient(TlsHandler(false));
     using var noCertificate = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/certificate-login", new { });
     Check(noCertificate.StatusCode == HttpStatusCode.BadRequest, "HTTPS login refuses missing browser certificate");
+    using var fileChallengeResponse = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/challenge", new { });
+    Check(fileChallengeResponse.StatusCode == HttpStatusCode.OK, "PFX challenge through HTTPS Gateway without installed client certificate");
+    using var fileChallenge = JsonDocument.Parse(await fileChallengeResponse.Content.ReadAsStringAsync());
+    var fileSignature = userKey.SignData(Encoding.UTF8.GetBytes(fileChallenge.RootElement.GetProperty("payload").GetString()!), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    var fileProof = new { challengeId = fileChallenge.RootElement.GetProperty("id").GetString(), response = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new {
+        CertificateBase64 = Convert.ToBase64String(cert.RawData), SignatureBase64 = Convert.ToBase64String(fileSignature) })) };
+    var browserProofIndex = Array.IndexOf(args, "--browser-proof-script");
+    if (browserProofIndex >= 0)
+    {
+        var jsStart = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { args[browserProofIndex + 1], "--proof", Path.Combine(trustRoot, ".local", "test-client.json"),
+            fileProof.challengeId!, fileChallenge.RootElement.GetProperty("payload").GetString()!, fileChallenge.RootElement.GetProperty("expiresAt").GetString()! }) jsStart.ArgumentList.Add(argument);
+        using var javascript = Process.Start(jsStart)!;
+        var jsOutput = javascript.StandardOutput.ReadToEndAsync();
+        var jsErrors = javascript.StandardError.ReadToEndAsync();
+        using var jsTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try { await javascript.WaitForExitAsync(jsTimeout.Token); }
+        catch { javascript.Kill(entireProcessTree: true); throw; }
+        Check(javascript.ExitCode == 0, "Browser PFX implementation signs real TrustService challenge locally");
+        using var jsProof = JsonDocument.Parse(await jsOutput);
+        fileProof = new { challengeId = jsProof.RootElement.GetProperty("challengeId").GetString(), response = jsProof.RootElement.GetProperty("response").GetString()! };
+        await jsErrors;
+    }
+    using var fileLogin = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/login", fileProof);
+    Check(fileLogin.StatusCode == HttpStatusCode.OK, "PFX signed proof through Gateway resolves actual user and issues JWT");
+    using var fileResult = JsonDocument.Parse(await fileLogin.Content.ReadAsStringAsync());
+    var fileJwt = new JwtSecurityTokenHandler().ReadJwtToken(fileResult.RootElement.GetProperty("accessToken").GetString());
+    Check(fileResult.RootElement.GetProperty("tokenType").GetString() == "Bearer" && fileJwt.Subject == userId.ToString(), "PFX login keeps the selected certificate user's identity");
+    using var fileReplay = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/login", fileProof);
+    Check(fileReplay.StatusCode == HttpStatusCode.Unauthorized, "PFX proof replay rejected through Gateway");
+    using var privateUpload = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/login", new { fileProof.challengeId, fileProof.response, password = "never-allowed", pfx = "never-allowed" });
+    Check(privateUpload.StatusCode == HttpStatusCode.BadRequest, "PFX and password fields are rejected by Gateway proof contract");
+    using var oversizedProof = await tlsNoCertificate.PostAsync(httpsUrl + "/bff/auth/file-certificate/login", new StringContent(new string('x', 50000), Encoding.UTF8, "application/json"));
+    Check(oversizedProof.StatusCode == HttpStatusCode.RequestEntityTooLarge, "Oversized PFX proof rejected before forwarding");
+    using var plainChallenge = await http.PostAsJsonAsync(gatewayUrl + "/bff/auth/file-certificate/challenge", new { });
+    Check(plainChallenge.StatusCode == HttpStatusCode.BadRequest, "PFX challenge requires HTTPS");
+    gatewayBuilder.Configuration["GatewayCertificateLogin:Enabled"] = "false";
+    using var disabledFileLogin = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/challenge", new { });
+    Check(disabledFileLogin.StatusCode == HttpStatusCode.NotFound, "PFX route disabled when test authentication is off");
+    gatewayBuilder.Configuration["GatewayCertificateLogin:Enabled"] = "true";
+    gateway.Environment.EnvironmentName = "Production";
+    using var productionFileLogin = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/challenge", new { });
+    Check(productionFileLogin.StatusCode == HttpStatusCode.NotFound, "PFX test route unavailable in Production");
+    gateway.Environment.EnvironmentName = "Development";
     using var tls = new HttpClient(TlsHandler(true));
     using var browserLoginRequest = new HttpRequestMessage(HttpMethod.Post, httpsUrl + "/bff/auth/certificate-login") { Content = JsonContent.Create(new { }) };
     browserLoginRequest.Headers.Add("Origin", "https://localhost:8443");

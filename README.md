@@ -121,6 +121,30 @@ Dans Portainer, utiliser le dépôt Git et docker-compose.portainer.yml après r
 
 Cette stack est destinée au développement. Les fichiers liés à PKBox ne sont pas déployés par cette stack, et les paramètres de confiance de test ne doivent pas être repris en production.
 
+## Tests par certificat (développement)
+
+### Connexion par fichier PFX sans installation
+
+Le portail propose de choisir un fichier `.pfx` ou `.p12` et son mot de passe. Un worker local ouvre le PKCS#12 avec node-forge 1.4.5, vérifie son intégrité et la correspondance clé/certificat, puis importe la clé RSA dans WebCrypto comme clé non exportable. Il signe le texte exact du challenge avec RSA PKCS#1 v1.5 / SHA-256. Aucun PFX, mot de passe ou clé privée n'est envoyé au serveur ni conservé dans le stockage du portail. Le worker est détruit après utilisation ou expiration du délai ; JavaScript ne garantit pas l'effacement immédiat de toutes les copies mémoire.
+
+Les deux routes HTTPS Gateway sont `POST /bff/auth/file-certificate/challenge` et `POST /bff/auth/file-certificate/login`. Elles délèguent aux routes existantes TrustService `/api/auth/challenge` et `/api/auth/login`. TrustService contrôle la CA de test, l'usage clientAuth, la signature, l'expiration et l'utilisation unique du challenge, puis résout l'utilisateur par empreinte et vérifie son compte et son acteur. La Gateway refuse les champs supplémentaires tels que PFX ou mot de passe et limite la taille de la preuve. Ce parcours reste réservé au développement ; il ne constitue pas la recette du parcours PKBox/Pknet2 réel.
+
+Déployer les nouvelles images du portail, de la Gateway et de TrustService. Dans la stack Gateway, ajouter `GatewayCertificateLogin__RequestTlsClientCertificate: "false"` pour utiliser la sélection par fichier sans demande native de certificat TLS. La valeur par défaut reste `true` pour conserver le parcours TLS existant ; `false` désactive ce dernier et ne désactive pas HTTPS. Les nouveaux lots utilisateurs incluent déjà cette option dans leur configuration Gateway. Les montages et ports restent inchangés. La confiance HTTPS du serveur doit toujours être établie sur les postes ; seul le certificat utilisateur n'a plus besoin d'installation.
+
+Choisir `clients/<Prénom Nom - Code utilisateur>/user.pfx`. Le mot de passe de test se trouve dans le `client.json` privé du même dossier ; distribuer ce dossier uniquement au testeur autorisé à utiliser ce compte. Aucun script d'installation des certificats utilisateurs n'est nécessaire pour ce parcours.
+
+### Plusieurs certificats de test
+
+Utiliser PowerShell 7. `scripts/Export-PartnerCertificateUsers.ps1 -SnapshotPath <référentiel.json>` extrait les utilisateurs et acteurs actifs dont le type est PARTENAIRE, à partir d'un export contenant `users` et `actors` avec un rattachement `actorId` explicite. Aucun rapprochement par nom n'est effectué. Le référentiel doit être à jour ; les comptes seront également revérifiés par les services à chaque connexion.
+
+Exécuter ensuite `scripts/New-DevelopmentUserCertificates.ps1 -UsersPath .local/partner-certificate-users.json`. Le script crée un dossier `.local/users-<date>` protégé, sans modifier les configurations actives ni les magasins Windows. Les noms affichés des certificats contiennent le nom du compte et son code. Les certificats sont valides 30 jours et réservés aux tests.
+
+Le sous-dossier `server` contient uniquement la nouvelle CA publique et les configurations Gateway/TrustService avec les associations par empreinte. Copier ces trois fichiers vers `/opt/guot/trustservice`, conteneurs arrêtés, avec les permissions précédemment décrites, puis recréer les conteneurs Gateway et TrustService. Les clés JWT, certificats HTTPS et secrets de service existants sont conservés. Cette activation remplace la CA utilisateur de test précédente : les anciens certificats utilisateurs ne seront plus acceptés. La clé privée de CA n'est pas conservée : une nouvelle génération constitue un nouveau lot à activer.
+
+Chaque sous-dossier `clients/<Prénom Nom - Code utilisateur>` contient un seul PFX, son manifeste privé et le script `Install-DevelopmentUserCertificate.ps1`. Les caractères interdits dans les noms de dossiers sont remplacés ; en cas de doublon, l'identifiant est ajouté. Le UserId reste dans le manifeste et dans les associations serveur. `scripts/Rename-DevelopmentUserCertificateFolders.ps1` renomme un ancien lot sans régénérer les certificats. Distribuer seulement le dossier du compte concerné ; pour un poste de recette autorisé à tester tous les comptes, installer les dossiers souhaités. Ne pas envoyer le dossier `server` aux utilisateurs. Ne rien publier de `.local` dans Git ni dans une image. Le manifeste contient le mot de passe PFX : protéger le dossier comme une clé privée.
+
+L'installation est manuelle sur le PC de test, via `Install-DevelopmentUserCertificate.ps1` du dossier du compte. Le navigateur propose les certificats personnels installés. Il peut mémoriser le choix pour la connexion TLS : se déconnecter du portail ne garantit pas une nouvelle sélection ; fermer complètement le navigateur et le rouvrir pour changer de compte si nécessaire. Le portail ne peut pas forcer cette boîte de sélection native.
+
 ## Avant production
 
 Restent notamment : recette réelle PKBox/Pknet2, consentement documentaire, création de signatures, validation des profils avancés, audit durable, sessions et refresh tokens, révocation, stockage partagé des challenges, rotation des clés, TLS de bout en bout et validation dans chaque API métier.

@@ -27,7 +27,8 @@ public static class GatewayHttpsConfiguration
             throw new InvalidOperationException("La vérification de révocation ne peut être désactivée hors Development.");
         builder.WebHost.ConfigureKestrel(options => options.ConfigureHttpsDefaults(https =>
         {
-            https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+            https.ClientCertificateMode = builder.Configuration.GetValue<bool>("GatewayCertificateLogin:RequestTlsClientCertificate", true)
+                ? ClientCertificateMode.AllowCertificate : ClientCertificateMode.NoCertificate;
             https.ClientCertificateValidation = (certificate, _, errors) =>
             {
                 if (root is null) return errors == System.Net.Security.SslPolicyErrors.None;

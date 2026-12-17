@@ -7,5 +7,6 @@
     <Compile Include="../../integration/gateway/AuthenticatedUserHeadersMiddleware.cs" Link="Gateway/AuthenticatedUserHeadersMiddleware.cs" />
     <Compile Include="../../integration/gateway/GatewayHttpsConfiguration.cs" Link="Gateway/GatewayHttpsConfiguration.cs" />
     <Compile Include="../../integration/gateway/GatewayCertificateLogin.cs" Link="Gateway/GatewayCertificateLogin.cs" />
+    <Compile Include="../../integration/gateway/GatewayFileCertificateLogin.cs" Link="Gateway/GatewayFileCertificateLogin.cs" />
   </ItemGroup>
 </Project>

@@ -39,6 +39,7 @@ public sealed class DevelopmentCertificateAuthentication(ChallengeStore challeng
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // Test CA has no CRL/OCSP.
             chain.ChainPolicy.DisableCertificateDownloads = true;
             chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+            chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
             var usage = cert.Extensions.OfType<X509KeyUsageExtension>().SingleOrDefault();
             var basic = cert.Extensions.OfType<X509BasicConstraintsExtension>().SingleOrDefault();
             if (usage is null || !usage.KeyUsages.HasFlag(X509KeyUsageFlags.DigitalSignature) || basic is null || basic.CertificateAuthority ||
