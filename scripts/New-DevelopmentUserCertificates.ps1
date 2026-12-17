@@ -2,7 +2,9 @@
 param(
     [Parameter(Mandatory)][string]$UsersPath,
     [string]$OutputName = ('users-' + (Get-Date -Format 'yyyyMMdd-HHmmss')),
-    [ValidateRange(1, 90)][int]$ValidDays = 30
+    [ValidateRange(1, 90)][int]$ValidDays = 30,
+    # Mot de passe commun des PFX de test ; vide = mot de passe aléatoire par certificat.
+    [string]$PfxPassword = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Get-DevelopmentCertificateFolderName.ps1')
@@ -76,7 +78,7 @@ try {
             $issued = $request.Create($root, $now.AddMinutes(-5), $now.AddDays($ValidDays), [Security.Cryptography.RandomNumberGenerator]::GetBytes(16))
             $certificate = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($issued, $key)
             $certificate.FriendlyName = 'TEST SEG - ' + $user.DisplayName
-            $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+            $password = if ($PfxPassword) { $PfxPassword } else { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
             [IO.File]::WriteAllBytes((Join-Path $directory 'user.pfx'), $certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $password))
             [IO.File]::WriteAllBytes((Join-Path $directory 'development-ca.cer'), $rootBytes)
             Copy-Item -LiteralPath (Join-Path $bundle 'https-ca.cer') -Destination $directory
