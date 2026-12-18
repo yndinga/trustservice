@@ -219,10 +219,11 @@ try {
     using var disabledFileLogin = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/challenge", new { });
     Check(disabledFileLogin.StatusCode == HttpStatusCode.NotFound, "PFX route disabled when test authentication is off");
     gatewayBuilder.Configuration["GatewayCertificateLogin:Enabled"] = "true";
-    gateway.Environment.EnvironmentName = "Production";
+    var fileLoginEnvironment = gateway.Services.GetRequiredService<IHostEnvironment>();
+    fileLoginEnvironment.EnvironmentName = "Production";
     using var productionFileLogin = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/challenge", new { });
     Check(productionFileLogin.StatusCode == HttpStatusCode.NotFound, "PFX test route unavailable in Production");
-    gateway.Environment.EnvironmentName = "Development";
+    fileLoginEnvironment.EnvironmentName = "Development";
     using var tls = new HttpClient(TlsHandler(true));
     using var browserLoginRequest = new HttpRequestMessage(HttpMethod.Post, httpsUrl + "/bff/auth/certificate-login") { Content = JsonContent.Create(new { }) };
     browserLoginRequest.Headers.Add("Origin", "https://localhost:8443");

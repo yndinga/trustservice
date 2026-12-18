@@ -3,6 +3,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using TrustService.Application;
 using TrustService.Domain;
+using TrustService.Infrastructure.PKBox;
+using Microsoft.Extensions.Options;
 
 namespace TrustService.API.Endpoints;
 
@@ -25,7 +27,7 @@ public static class GatewayMtlsEndpoints
     public static void MapGatewayMtls(this WebApplication app)
     {
         app.MapPost("/internal/auth/gateway-mtls", async (GatewayMtlsProof proof, HttpContext context,
-            IConfiguration configuration, GatewayMtlsReplayCache replay, IActorsDirectory actors, ITokenIssuer tokens, CancellationToken ct) =>
+            IConfiguration configuration, IOptions<DevelopmentCertificateOptions> developmentOptions, GatewayMtlsReplayCache replay, IActorsDirectory actors, ITokenIssuer tokens, CancellationToken ct) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             if (!app.Environment.IsDevelopment() || !configuration.GetValue<bool>("GatewayMtls:Enabled") ||
@@ -44,18 +46,10 @@ public static class GatewayMtlsEndpoints
                     HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(message))) ||
                     !replay.Consume(proof.Nonce, now)) return Results.Unauthorized();
                 using var cert = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(proof.CertificateBase64));
-                using var root = X509CertificateLoader.LoadCertificateFromFile(configuration["DevelopmentCertificate:RootCertificatePath"]!);
-                using var chain = new X509Chain();
-                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                chain.ChainPolicy.CustomTrustStore.Add(root);
-                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck; // Development only; no CA revocation service.
-                chain.ChainPolicy.DisableCertificateDownloads = true;
-                chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
-                chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
                 var usage = cert.Extensions.OfType<X509KeyUsageExtension>().SingleOrDefault();
                 var basic = cert.Extensions.OfType<X509BasicConstraintsExtension>().SingleOrDefault();
                 if (usage is null || !usage.KeyUsages.HasFlag(X509KeyUsageFlags.DigitalSignature) || basic is null || basic.CertificateAuthority ||
-                    !chain.Build(cert)) return Results.Unauthorized();
+                    !DevelopmentCertificateTrust.IsTrustedClient(cert, developmentOptions.Value)) return Results.Unauthorized();
                 var identity = new CertificateIdentity(cert.Issuer, cert.SerialNumber, Convert.ToHexString(SHA256.HashData(cert.RawData)));
                 var user = await actors.ResolveAsync(identity, ct);
                 if (user is null || !user.Active || !user.ActorActive) return Results.Unauthorized();

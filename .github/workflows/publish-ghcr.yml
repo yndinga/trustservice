@@ -25,6 +25,8 @@ jobs:
         run: dotnet run --project tests/TrustService.Checks
       - name: JavaScript checks
         run: node --test tests/pknet2-client.test.mjs
+      - name: Development certificate patch checks
+        run: python tests/development-certificate-patch.test.py
       - name: Generate isolated development identities
         shell: pwsh
         run: >-

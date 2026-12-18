@@ -44,6 +44,19 @@ public static class CertificateChecks
         await Test(expired, leafKey, false, "Expired development certificate rejected");
         await Test(unknown, leafKey, false, "Unknown CA rejected");
         await Test(valid, wrongKey, false, "Signature without possession of certificate key rejected");
+        var additionalPath = Path.Combine(trustRoot, ".local", "certificate-checks-additional-ca.cer");
+        using var additionalRootKey = RSA.Create(2048);
+        var additionalRequest = new CertificateRequest("CN=Additional checks CA", additionalRootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        additionalRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        additionalRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var additionalRoot = additionalRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(5));
+        File.WriteAllBytes(additionalPath, additionalRoot.RawData);
+        using var additionalUser = leafRequest.Create(additionalRoot, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), RandomNumberGenerator.GetBytes(16));
+        await Test(additionalUser, leafKey, false, "Additional CA is refused until explicitly configured");
+        options.Value.AdditionalRootCertificatePaths = [additionalPath];
+        await Test(additionalUser, leafKey, true, "Additional configured CA accepts the new user certificate");
+        await Test(valid, leafKey, true, "Existing primary CA and certificates remain accepted");
+        await Test(unknown, leafKey, false, "Multiple configured CAs do not accept an unknown CA");
         var production = new TestProductionEnvironment();
         try {
             await new DevelopmentCertificateAuthentication(store, options, production).CreateChallengeAsync(default);
