@@ -36,8 +36,17 @@ if len(set([development.get('RootCertificatePath', '')] + roots)) > 8:
     raise SystemExit('Huit autorités de test au maximum.')
 bindings = config.setdefault('CertificateUsers', {}).setdefault('Bindings', {})
 additions = patch.get('CertificateUsers', {}).get('Bindings', {})
-if not isinstance(bindings, dict) or not isinstance(additions, dict) or not additions:
+registry = patch.get('CertificateRegistry')
+if not isinstance(bindings, dict) or not isinstance(additions, dict) or (not additions and registry is None):
     raise SystemExit('Associations utilisateurs invalides.')
+if registry is not None:
+    if not isinstance(registry, dict) or set(registry) != {'Enabled', 'DatabasePath', 'ManagementToken', 'AllowHttpInDevelopment'} or registry['Enabled'] is not True or registry['AllowHttpInDevelopment'] is not True:
+        raise SystemExit('Configuration du registre de développement invalide.')
+    if registry['DatabasePath'] != '/var/lib/trustservice/certificates.db' or not isinstance(registry['ManagementToken'], str) or not 32 <= len(registry['ManagementToken']) <= 256:
+        raise SystemExit('Chemin de base ou secret de registre invalide.')
+    if config.get('CertificateRegistry') and config['CertificateRegistry'] != registry:
+        raise SystemExit('Le registre existe avec une autre configuration ; examiner les paramètres sans les remplacer automatiquement.')
+    config['CertificateRegistry'] = registry
 for fingerprint, binding in additions.items():
     if not re.fullmatch(r'[0-9A-Fa-f]{64}', fingerprint):
         raise SystemExit('Empreinte SHA256 invalide.')

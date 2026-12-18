@@ -6,6 +6,10 @@
 **/*.p12
 .env
 .local
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.db-journal
 **/appsettings.Local.json
 artifacts
 docs

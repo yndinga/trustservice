@@ -120,6 +120,24 @@ start.ArgumentList.Add("--urls"); start.ArgumentList.Add(apiUrl);
 start.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
 start.Environment["ActorsGateway__GatewayUrl"] = gatewayUrl;
 start.Environment["Logging__LogLevel__Default"] = "Warning";
+var registryDirectory = Path.Combine(trustRoot, "artifacts", "registry-integration-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(registryDirectory);
+var managementToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
+using var registryRootKey = RSA.Create(2048);
+var registryRootRequest = new CertificateRequest("CN=Registry integration CA", registryRootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+registryRootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+registryRootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+using var registryRoot = registryRootRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(3));
+var registryRootPath = Path.Combine(registryDirectory, "ca.cer"); File.WriteAllBytes(registryRootPath, registryRoot.RawData);
+var registryUserRequest = new CertificateRequest("CN=Registered integration user", userKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+registryUserRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+registryUserRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+using var registryCertificate = registryUserRequest.Create(registryRoot, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1), RandomNumberGenerator.GetBytes(16));
+start.Environment["DevelopmentCertificate__AdditionalRootCertificatePaths__0"] = registryRootPath;
+start.Environment["CertificateRegistry__Enabled"] = "true";
+start.Environment["CertificateRegistry__DatabasePath"] = Path.Combine(registryDirectory, "certificates.db");
+start.Environment["CertificateRegistry__ManagementToken"] = managementToken;
+start.Environment["CertificateRegistry__AllowHttpInDevelopment"] = "true";
 using var api = Process.Start(start)!;
 api.BeginOutputReadLine(); api.BeginErrorReadLine();
 try {
@@ -134,13 +152,13 @@ try {
     gatewayBuilder.Configuration["GatewayCertificateLogin:TrustServiceUrl"] = apiUrl;
     using var openapi = await http.GetAsync(apiUrl + "/openapi/v1.json");
     Check(openapi.StatusCode == HttpStatusCode.OK, "OpenAPI generation with patched dependency");
-    async Task<(HttpResponseMessage Response, string Proof)> Login() {
+    async Task<(HttpResponseMessage Response, string Proof)> Login(X509Certificate2? selectedCertificate = null) {
         using var challengeResponse = await http.PostAsync(apiUrl + "/api/auth/challenge", null);
         using var challenge = JsonDocument.Parse(await challengeResponse.Content.ReadAsStringAsync());
         var id = challenge.RootElement.GetProperty("id").GetString();
         var payload = challenge.RootElement.GetProperty("payload").GetString()!;
         var signed = userKey.SignData(Encoding.UTF8.GetBytes(payload), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var proof = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new { CertificateBase64 = Convert.ToBase64String(cert.RawData), SignatureBase64 = Convert.ToBase64String(signed) }));
+        var proof = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new { CertificateBase64 = Convert.ToBase64String((selectedCertificate ?? cert).RawData), SignatureBase64 = Convert.ToBase64String(signed) }));
         var body = JsonSerializer.Serialize(new { challengeId = id, response = proof });
         return (await http.PostAsync(apiUrl + "/api/auth/login", new StringContent(body, Encoding.UTF8, "application/json")), body);
     }
@@ -179,6 +197,29 @@ try {
     using var tlsNoCertificate = new HttpClient(TlsHandler(false));
     using var noCertificate = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/certificate-login", new { });
     Check(noCertificate.StatusCode == HttpStatusCode.BadRequest, "HTTPS login refuses missing browser certificate");
+    var registrationUrl = httpsUrl + "/bff/admin/development-certificates";
+    var registeredFingerprint = Convert.ToHexString(SHA256.HashData(registryCertificate.RawData));
+    var registration = new { certificateBase64 = Convert.ToBase64String(registryCertificate.RawData), userId, actorId, organisationId };
+    async Task<HttpResponseMessage> Manage(HttpMethod method, string suffix, object? body, string? authorization) {
+        using var message = new HttpRequestMessage(method, registrationUrl + suffix);
+        if (body is not null) message.Content = JsonContent.Create(body);
+        if (authorization is not null) message.Headers.Authorization = AuthenticationHeaderValue.Parse(authorization);
+        return await tlsNoCertificate.SendAsync(message);
+    }
+    using var noAdmin = await Manage(HttpMethod.Post, "", registration, null);
+    using var userAdmin = await Manage(HttpMethod.Post, "", registration, "Bearer " + token);
+    using var wrongAdmin = await Manage(HttpMethod.Post, "", registration, "Service " + new string('Z', 48));
+    Check(noAdmin.StatusCode == HttpStatusCode.Unauthorized && userAdmin.StatusCode == HttpStatusCode.Unauthorized && wrongAdmin.StatusCode == HttpStatusCode.Unauthorized,
+        "Certificate registry refuses anonymous callers, ordinary user JWTs and incorrect management secrets");
+    using var enrolled = await Manage(HttpMethod.Post, "", registration, "Service " + managementToken);
+    using var enrolledAgain = await Manage(HttpMethod.Post, "", registration, "Service " + managementToken);
+    Check(enrolled.StatusCode == HttpStatusCode.OK && enrolledAgain.StatusCode == HttpStatusCode.OK, "Public certificate enrolled idempotently through HTTPS Gateway without JSON edits");
+    using var registryStatus = await Manage(HttpMethod.Get, "/" + registeredFingerprint, null, "Service " + managementToken);
+    Check(registryStatus.StatusCode == HttpStatusCode.OK, "Registry metadata is available only through protected administration route");
+    using var privateRegistration = await Manage(HttpMethod.Post, "", new { registration.certificateBase64, userId, actorId, organisationId, pfxPassword = "not-allowed" }, "Service " + managementToken);
+    Check(privateRegistration.StatusCode == HttpStatusCode.BadRequest, "Registry rejects private-key and password fields");
+    var registeredLogin = await Login(registryCertificate);
+    using (registeredLogin.Response) Check(registeredLogin.Response.StatusCode == HttpStatusCode.OK, "SQLite-enrolled certificate logs in without a static configuration binding");
     using var fileChallengeResponse = await tlsNoCertificate.PostAsJsonAsync(httpsUrl + "/bff/auth/file-certificate/challenge", new { });
     Check(fileChallengeResponse.StatusCode == HttpStatusCode.OK, "PFX challenge through HTTPS Gateway without installed client certificate");
     using var fileChallenge = JsonDocument.Parse(await fileChallengeResponse.Content.ReadAsStringAsync());
@@ -258,6 +299,11 @@ try {
     await Status(HttpMethod.Get, "/internal/trust/acteurs/utilisateurs", "Bearer " + token, HttpStatusCode.Unauthorized);
     var corrupted = token[..token.LastIndexOf('.')] + "." + Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(384));
     await Status(HttpMethod.Get, "/protected", "Bearer " + corrupted, HttpStatusCode.Unauthorized);
+    userActive = true; actorActive = true; omitActorStatus = false;
+    using var revokeCertificate = await Manage(HttpMethod.Delete, "/" + registeredFingerprint, null, "Service " + managementToken);
+    Check(revokeCertificate.StatusCode == HttpStatusCode.NoContent, "Administrator revokes a registered certificate through Gateway");
+    var revokedLogin = await Login(registryCertificate);
+    using (revokedLogin.Response) Check(revokedLogin.Response.StatusCode == HttpStatusCode.Unauthorized, "Revoked registry certificate cannot authenticate again");
 } finally { if (!api.HasExited) api.Kill(entireProcessTree: true); await api.WaitForExitAsync(); }
 await gateway.StopAsync(); await fixture.StopAsync();
 static void Check(bool success, string description) { if (!success) throw new Exception(description); Console.WriteLine("PASS " + description); }

@@ -39,6 +39,8 @@ else builder.Services.AddScoped<IPkBoxAuthentication, PkBoxAdapter>();
 builder.Services.AddScoped<IPkBoxSignature, PkBoxAdapter>();
 builder.Services.AddScoped<IActorsDirectory, ActorsDirectory>();
 builder.Services.Configure<CertificateUserOptions>(builder.Configuration.GetSection("CertificateUsers"));
+builder.Services.Configure<CertificateRegistryOptions>(builder.Configuration.GetSection("CertificateRegistry"));
+builder.Services.AddSingleton<CertificateRegistry>();
 builder.Services.Configure<ActorsGatewayOptions>(builder.Configuration.GetSection("ActorsGateway"));
 builder.Services.AddHttpClient<UsersGatewayClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
@@ -51,11 +53,16 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
     o.TokenValidationParameters = new() { ValidateIssuer = true, ValidIssuer = issuer, ValidateAudience = true, ValidAudience = audience, ValidateLifetime = true, RequireExpirationTime = true, RequireSignedTokens = true, ValidateIssuerSigningKey = true, IssuerSigningKey = key, ValidAlgorithms = [SecurityAlgorithms.RsaSha256], ClockSkew = TimeSpan.FromSeconds(30) };
 });
 builder.Services.AddAuthorizationBuilder().AddPolicy("Signature", p => p.RequireClaim("permissions", "SIGNATURE.CREATE")).AddPolicy("Verify", p => p.RequireClaim("permissions", "SIGNATURE.VERIFY"));
-builder.Services.AddRateLimiter(o => { o.RejectionStatusCode = 429; o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })); });
+builder.Services.AddRateLimiter(o => {
+    o.RejectionStatusCode = 429;
+    o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    o.AddPolicy("certificate-management", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
 builder.Services.AddHealthChecks();
 var app = builder.Build();
+app.Services.GetRequiredService<CertificateRegistry>().Initialize();
 app.UseExceptionHandler();
 app.Use(async (ctx, next) => {
     try { await next(ctx); }
@@ -68,4 +75,5 @@ app.MapHealthChecks("/health/live").AllowAnonymous();
 app.MapGet("/.well-known/jwks.json", () => jwt.Jwks()).AllowAnonymous();
 app.MapAuthenticationEndpoints(); app.MapSignatureEndpoints();
 app.MapGatewayMtls();
+app.MapCertificateRegistry();
 app.Run();

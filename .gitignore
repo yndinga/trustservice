@@ -17,3 +17,7 @@ docs/pknet2-pack_208141/
 *.dll
 *.log
 *.nupkg
+*.db
+*.db-shm
+*.db-wal
+*.db-journal

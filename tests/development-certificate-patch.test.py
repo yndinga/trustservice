@@ -58,6 +58,32 @@ class DevelopmentPatchChecks(unittest.TestCase):
                 self.apply(config, changes)
             self.assertEqual(config.read_text(encoding='utf-8'), content)
 
+    def test_stable_registry_setup_preserves_bindings_and_refuses_secret_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            config = folder / 'config.json'
+            changes = folder / 'patch.json'
+            (folder / 'stable-development-ca.cer').write_bytes(b'public-ca-fixture')
+            initial = {'DevelopmentCertificate': {'Enabled': True, 'RootCertificatePath': '/run/trust/old.cer'},
+                       'CertificateUsers': {'Bindings': {'A' * 64: BINDING}}, 'Jwt': {'PrivateKeyPath': '/run/trust/existing.pem'}}
+            registry = {'Enabled': True, 'DatabasePath': '/var/lib/trustservice/certificates.db',
+                        'ManagementToken': 'T' * 48, 'AllowHttpInDevelopment': True}
+            change = {'DevelopmentCertificate': {'AdditionalRootCertificatePaths': ['/run/trust/stable-development-ca.cer']},
+                      'CertificateRegistry': registry}
+            config.write_text(json.dumps(initial), encoding='utf-8')
+            changes.write_text(json.dumps(change), encoding='utf-8')
+            self.apply(config, changes)
+            actual = json.loads(config.read_text(encoding='utf-8'))
+            self.assertEqual(actual['CertificateUsers'], initial['CertificateUsers'])
+            self.assertEqual(actual['Jwt'], initial['Jwt'])
+            self.assertEqual(actual['CertificateRegistry'], registry)
+            saved = config.read_bytes()
+            change['CertificateRegistry']['ManagementToken'] = 'Z' * 48
+            changes.write_text(json.dumps(change), encoding='utf-8')
+            with self.assertRaises(SystemExit):
+                self.apply(config, changes)
+            self.assertEqual(config.read_bytes(), saved)
+
 
 if __name__ == '__main__':
     unittest.main()

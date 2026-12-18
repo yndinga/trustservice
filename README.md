@@ -123,7 +123,44 @@ Cette stack est destinée au développement. Les fichiers liés à PKBox ne sont
 
 ## Tests par certificat (développement)
 
-### Connexion par fichier PFX sans installation
+
+### Autorité stable et registre SQLite des certificats de test
+
+Ce parcours évite de modifier le JSON ou de transférer une nouvelle CA à chaque utilisateur. L'autorité reste sur un poste administrateur Windows avec PowerShell 7 ; son PFX est chiffré et son mot de passe est conservé dans `issuer.json`, dans le même dossier à ACL restreintes. Il s'agit d'un dispositif de développement, pas d'un HSM ni d'une PKI de production. Sauvegarder ce dossier séparément et le réserver aux administrateurs ; ne jamais distribuer ses fichiers d'administration aux utilisateurs.
+
+**Configuration initiale, une seule fois :**
+
+1. Exécuter `pwsh -File scripts/New-StableDevelopmentAuthority.ps1`. Le script refuse de remplacer une autorité existante. Le dossier `.local/stable-authority` contient la clé privée administrative et le sous-dossier `server` à transférer. Le sous-dossier `server` contient le certificat CA public, un patch de configuration avec le secret d'administration et le script Python d'application. Aucun PFX ni mot de passe de CA n'est transféré au serveur.
+2. Copier uniquement le contenu de `.local/stable-authority/server` vers `/opt/guot/trustservice` par un canal administratif sécurisé. Protéger `setup-registry.patch.json` en mode `600` ; le certificat `stable-development-ca.cer` peut être en mode `644`.
+3. Arrêter TrustService, puis exécuter sur l'hôte Docker :
+
+   ```bash
+   sudo install -d -o 1654 -g 1654 -m 700 /opt/guot/trustservice/data
+   sudo python3 /opt/guot/trustservice/Apply-DevelopmentCertificatePatch.py \
+     --config /opt/guot/trustservice/trustservice-development.json \
+     --patch /opt/guot/trustservice/setup-registry.patch.json
+   ```
+
+   Le script sauvegarde le JSON, conserve ses droits et son propriétaire, les anciennes associations, les secrets JWT et les autorités déjà configurées. Il ajoute l'autorité stable et active le registre. Il ne remplace pas une configuration de registre différente.
+4. Mettre à jour les images TrustService et Gateway et recréer leurs conteneurs dans Portainer. Utiliser pour TrustService `deploy/trustservice.registry.portainer.yml`, qui ajoute la CA stable et le répertoire persistant. Conserver tout montage CA supplémentaire déjà utilisé. La Gateway conserve son port HTTPS 5000 ; aucune clé de CA ni secret d'administration n'est à ajouter au portail.
+
+**À chaque nouvel utilisateur, après cette configuration initiale :**
+
+```powershell
+pwsh -File .\scripts\New-StableDevelopmentCertificate.ps1 -UserCode FRI-43-2026-001
+```
+
+Le script trouve le compte dans le référentiel local, émet son PFX avec l'autorité existante et enregistre automatiquement le certificat public et son association via `POST /bff/admin/development-certificates` sur la Gateway HTTPS. TrustService vérifie la CA, la validité du certificat et l'état réel du compte et de l'acteur avant d'écrire dans SQLite. Le PFX et son mot de passe restent dans le dossier individuel `clients/<nom et code>/<date>`. Seul ce dossier individuel est remis au testeur ; il sélectionne `user.pfx` dans le portail. Aucun fichier serveur, aucune image et aucune stack ne change à cette étape.
+
+L'option `-Offline` permet de préparer un certificat sans réseau ; elle n'active pas sa connexion. En cas de serveur indisponible, le PFX créé est conservé. Relancer ensuite `Register-StableDevelopmentCertificate.ps1 -ClientDirectory <dossier>` sans régénérer le certificat. Maintenir le référentiel `OrganisationService/data/acteurs-snapshot.json` à jour, ou fournir `-SnapshotPath` vers un export vérifié. Le compte est également revérifié à chaque connexion.
+
+Le secret d'administration se trouve dans `.local/stable-authority/management.json`. L'API refuse les JWT métier ordinaires : elle exige `Authorization: Service <secret-d'administration>` et reste réservée à Development. Les opérations `GET` et `DELETE /bff/admin/development-certificates/{empreinteSHA256}` permettent de consulter ou révoquer un certificat enregistré. La révocation interdit une nouvelle connexion ; les JWT déjà émis restent valides jusqu'à expiration. Une réinscription identique est idempotente, mais ne réactive pas un certificat révoqué et ne change pas silencieusement son utilisateur.
+
+Le registre contient uniquement des certificats publics, identifiants et états ; aucune clé privée ni mot de passe PFX. Il réside dans `/var/lib/trustservice/certificates.db`, dans le volume hôte `data`, et survit à la recréation du conteneur. Les anciennes associations JSON restent prises en charge. Sauvegarder la base, la configuration et le dossier administrateur avec des droits restreints ; faire une copie cohérente de la base lorsque le service est arrêté. Ce montage SQLite est prévu pour une seule instance de TrustService, pas pour plusieurs réplicas.
+
+L'autorité est valable un an et les certificats utilisateurs 30 jours par défaut. Son renouvellement nécessite une opération administrative planifiée, pas une modification à chaque certificat. Les réglages HTTPS et JWT sont indépendants de cette autorité utilisateurs.
+
+### Détails du parcours de connexion par fichier
 
 Pour ajouter un lot de test signé par une autre CA sans remplacer les certificats existants, conserver `DevelopmentCertificate:RootCertificatePath` et ajouter le chemin du certificat CA public dans `DevelopmentCertificate:AdditionalRootCertificatePaths` (tableau, huit autorités au maximum au total). Ajouter les associations du nouveau lot dans `CertificateUsers:Bindings` sans retirer les anciennes. Monter chaque CA supplémentaire en lecture seule dans TrustService et recréer son conteneur après modification du JSON. Cette possibilité reste limitée aux parcours de développement. Avec le parcours PFX, la Gateway n'a pas besoin d'une nouvelle CA client TLS.
 
@@ -146,6 +183,8 @@ Le sous-dossier `server` contient uniquement la nouvelle CA publique et les conf
 Chaque sous-dossier `clients/<Prénom Nom - Code utilisateur>` contient un seul PFX, son manifeste privé et le script `Install-DevelopmentUserCertificate.ps1`. Les caractères interdits dans les noms de dossiers sont remplacés ; en cas de doublon, l'identifiant est ajouté. Le UserId reste dans le manifeste et dans les associations serveur. `scripts/Rename-DevelopmentUserCertificateFolders.ps1` renomme un ancien lot sans régénérer les certificats. Distribuer seulement le dossier du compte concerné ; pour un poste de recette autorisé à tester tous les comptes, installer les dossiers souhaités. Ne pas envoyer le dossier `server` aux utilisateurs. Ne rien publier de `.local` dans Git ni dans une image. Le manifeste contient le mot de passe PFX : protéger le dossier comme une clé privée.
 
 L'installation est manuelle sur le PC de test, via `Install-DevelopmentUserCertificate.ps1` du dossier du compte. Le navigateur propose les certificats personnels installés. Il peut mémoriser le choix pour la connexion TLS : se déconnecter du portail ne garantit pas une nouvelle sélection ; fermer complètement le navigateur et le rouvrir pour changer de compte si nécessaire. Le portail ne peut pas forcer cette boîte de sélection native.
+
+## Certificats et connexion de développement
 
 ## Avant production
 

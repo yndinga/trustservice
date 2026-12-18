@@ -22,6 +22,9 @@ services:
         source: ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/development-ca.cer
         target: /run/trust/development-ca.cer
         read_only: true
+      # Optional stable-authority enrollment: create these host paths during the one-time setup.
+      # - ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/stable-development-ca.cer:/run/trust/stable-development-ca.cer:ro
+      # - ${TRUST_CONFIG_DIRECTORY:-/opt/guot/trustservice}/data:/var/lib/trustservice
     networks:
       - microservices-network
     restart: unless-stopped

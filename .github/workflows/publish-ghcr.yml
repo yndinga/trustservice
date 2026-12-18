@@ -23,6 +23,8 @@ jobs:
         run: dotnet build TrustService.slnx
       - name: Unit checks
         run: dotnet run --project tests/TrustService.Checks
+      - name: Persistent certificate registry checks
+        run: dotnet run --project tests/TrustService.RegistryChecks
       - name: JavaScript checks
         run: node --test tests/pknet2-client.test.mjs
       - name: Development certificate patch checks
